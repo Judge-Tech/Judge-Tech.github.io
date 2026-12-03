@@ -48,6 +48,34 @@ td input[type=date]:disabled{background:#f0f2f5;color:#9aa3b0;cursor:not-allowed
   <h2>3. Judgment headings</h2>
   <div id="outputs" class="outputs"><div class="small">Generated headings will appear here.</div></div>
  </section>
+ <section id="logSection" class="panel" style="display:none;">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">4. Saved Case Log (<span id="logCount">0</span>)</h2>
+      <div class="hint">Stored privately in this browser only.</div>
+    </div>
+    <div class="actions" style="margin-top:0;">
+      <input type="text" id="logSearch" placeholder="Search case no. or title..." oninput="renderLog()" style="width:auto; min-width:200px;" />
+      <button type="button" class="secondary" onclick="downloadLogCSV()">Download CSV Log</button>
+      <button type="button" class="danger" onclick="clearCaseLog()">Clear Log</button>
+    </div>
+  </div>
+  <div class="tablewrap" style="max-height:320px; overflow-y:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>Saved On</th>
+          <th>Case No.</th>
+          <th>Institution</th>
+          <th>Decision</th>
+          <th>Case Title</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="logBody"></tbody>
+    </table>
+  </div>
+</section>
  <div class="foot">Local browser tool. Your pasted case data stays in this browser session and is not uploaded to a server.</div>
 </div>
 <script>
@@ -159,6 +187,133 @@ function generate(){
   return `<div class="outcard"><div class="outtop"><strong>${esc(c.caseNo)}${c.year?' / '+esc(c.year):''} — ${esc(c.title)}</strong><button class="secondary" data-copy="${i}">Copy this heading</button></div><div class="paper"><div class="case">${esc(labelFor(c)+' '+c.caseNo+(c.year?' of '+c.year:''))}</div><br><div class="line">${instLabel}................${esc(normDate(c.inst)||'________________')}</div>${decisionBlock}<div class="title">${esc(formatTitle(c.title))}.</div></div></div>`;
  }).join('');
  $('outputs').querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',()=>copyText(getHeading(cases[+b.dataset.copy]),b)));
+ saveCasesToLog(cases);
+}
+ const LOG_KEY = 'cfmis_judgment_case_log_v1';
+
+function getCaseLog() {
+  try {
+    return JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveCasesToLog(cases) {
+  if (!cases || !cases.length) return;
+  const existing = getCaseLog();
+  const now = new Date().toLocaleString();
+
+  cases.forEach(c => {
+    const key = `${(c.caseNo || '').trim()}|${(c.year || '').trim()}|${(c.title || '').trim()}`.toLowerCase();
+    // Remove older duplicate of the exact same case so the latest version stays on top
+    const idx = existing.findIndex(item => item._key === key);
+    if (idx !== -1) existing.splice(idx, 1);
+
+    existing.unshift({
+      _key: key,
+      savedAt: now,
+      type: c.type || '',
+      caseNo: c.caseNo || '',
+      year: c.year || '',
+      inst: c.inst || '',
+      disposed: !!c.disposed,
+      decision: c.decision || '',
+      title: c.title || ''
+    });
+  });
+
+  // Keep most recent 500 cases
+  localStorage.setItem(LOG_KEY, JSON.stringify(existing.slice(0, 500)));
+  renderLog();
+}
+
+function renderLog() {
+  const section = document.getElementById('logSection');
+  const tbody = document.getElementById('logBody');
+  const countEl = document.getElementById('logCount');
+  if (!section || !tbody) return;
+
+  const all = getCaseLog();
+  countEl.textContent = all.length;
+
+  if (!all.length) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = 'block';
+
+  const q = (document.getElementById('logSearch')?.value || '').toLowerCase().trim();
+  const filtered = q
+    ? all.filter(item =>
+        `${item.caseNo} ${item.year} ${item.title} ${item.savedAt}`.toLowerCase().includes(q)
+      )
+    : all;
+
+  tbody.innerHTML = filtered.map((item, idx) => `
+    <tr style="border-bottom:1px solid #eee;">
+      <td style="padding:7px 8px; white-space:nowrap; color:#555;">${esc(item.savedAt)}</td>
+      <td style="padding:7px 8px; white-space:nowrap;"><strong>${esc(item.caseNo)}${item.year ? ' of ' + esc(item.year) : ''}</strong></td>
+      <td style="padding:7px 8px; white-space:nowrap;">${esc(normDate(item.inst) || '-')}</td>
+      <td style="padding:7px 8px; white-space:nowrap;">${item.disposed ? esc(normDate(item.decision) || '-') : 'Pending'}</td>
+      <td style="padding:7px 8px;">${esc(item.title)}</td>
+      <td style="padding:7px 8px; white-space:nowrap;">
+        <button type="button" onclick="loadFromLog('${esc(item._key)}')">Load</button>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function loadFromLog(key) {
+  const item = getCaseLog().find(x => x._key === key);
+  if (!item) return;
+
+  // Calls your existing addRow() function if available, or populates the table
+  if (typeof addRow === 'function') {
+    addRow(item);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function downloadLogCSV() {
+  const log = getCaseLog();
+  if (!log.length) {
+    alert('No saved cases in log yet.');
+    return;
+  }
+
+  const headers = ['Saved On', 'Case Type', 'Case No', 'Year', 'Institution Date', 'Status', 'Decision Date', 'Case Title'];
+  const csvEscape = val => `"${String(val || '').replace(/"/g, '""')}"`;
+
+  const rows = log.map(item => [
+    item.savedAt,
+    item.type,
+    item.caseNo,
+    item.year,
+    normDate(item.inst) || item.inst,
+    item.disposed ? 'Disposed' : 'Pending',
+    item.disposed ? (normDate(item.decision) || item.decision) : '',
+    item.title
+  ].map(csvEscape).join(','));
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement('a');
+  const today = new Date().toISOString().slice(0, 10);
+  a.href = url;
+  a.download = `cfmis_case_log_${today}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function clearCaseLog() {
+  if (!confirm('Clear all locally saved case logs from this browser?')) return;
+  localStorage.removeItem(LOG_KEY);
+  renderLog();
 }
 async function copyText(t,btn){
  const mark=()=>{if(btn&&btn.textContent!==undefined){let old=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=old,1200);}};
@@ -171,5 +326,6 @@ $('copyall').addEventListener('click',e=>{if(!cases.length)return;copyText(cases
 $('print').addEventListener('click',()=>window.print());
 $('sample').addEventListener('click',()=>{$('raw').value='188/6\t2026\t09-Jul-26\tMst.Faiza Haroon VS Umar Shehzad\t\tCivil\tOther Civil Misc. Applications\tCivil Judge-XIV\tPending\t\tRestoration Applications';parse();});
 $('clear').addEventListener('click',()=>{$('raw').value='';cases=[];renderRows();$('outputs').innerHTML='<div class="small">Generated headings will appear here.</div>';$('status').textContent='Cleared.';$('status').className='status';});
+renderLog();
 </script>
 </body></html>

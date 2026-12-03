@@ -66,8 +66,13 @@ function splitLine(line){
  if(line.includes('|'))return line.split('|').map(x=>x.trim());
  return line.split(/\s{2,}/).map(x=>x.trim());
 }
-function cleanTitle(t){return (t||'').replace(/\betc\.\s*/gi,'& others ').replace(/\s{2,}/g,' ').trim();}
-function parse(){
+function cleanTitle(t) {
+  return (t || '')
+    .replace(/\betc\.?(?=\s|$)/gi, '& others')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+ function parse(){
  const lines=$('raw').value.replace(/\r/g,'').split('\n').map(x=>x.trim()).filter(Boolean);
  const parsed=[];
  for(const line of lines){

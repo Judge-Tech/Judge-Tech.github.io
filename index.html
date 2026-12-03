@@ -72,6 +72,13 @@ function cleanTitle(t) {
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
+ function formatTitle(t) {
+  const parts = (t || '').split(/\s+(?:vs\.?|v\/s|versus)\s+/i);
+  if (parts.length === 2) {
+    return `${parts[0].trim()}\nVS\n${parts[1].trim()}`;
+  }
+  return (t || '').trim();
+}
  function parse(){
  const lines=$('raw').value.replace(/\r/g,'').split('\n').map(x=>x.trim()).filter(Boolean);
  const parsed=[];
@@ -140,7 +147,7 @@ function getHeading(c){
  if(c.disposed){
   out+=`Date of decision................................${normDate(c.decision)||'________________'}\n\n`;
  }
- return out+`${c.title}.`;
+ return out + `${formatTitle(c.title)}.`;
 }
 function generate(){
  if(!cases.length){$('status').className='status error';$('status').textContent='Please paste and read CFMIS data first.';return;}
@@ -149,7 +156,7 @@ function generate(){
   const decisionBlock=c.disposed
    ?`<br><div class="line">Date of decision................................${esc(normDate(c.decision)||'________________')}</div>`
    :'';
-  return `<div class="outcard"><div class="outtop"><strong>${esc(c.caseNo)}${c.year?' / '+esc(c.year):''} — ${esc(c.title)}</strong><button class="secondary" data-copy="${i}">Copy this heading</button></div><div class="paper"><div class="case">${esc(labelFor(c)+' '+c.caseNo+(c.year?' of '+c.year:''))}</div><br><div class="line">${instLabel}................${esc(normDate(c.inst)||'________________')}</div>${decisionBlock}<div class="title">${esc(c.title)}.</div></div></div>`;
+  return `<div class="outcard"><div class="outtop"><strong>${esc(c.caseNo)}${c.year?' / '+esc(c.year):''} — ${esc(c.title)}</strong><button class="secondary" data-copy="${i}">Copy this heading</button></div><div class="paper"><div class="case">${esc(labelFor(c)+' '+c.caseNo+(c.year?' of '+c.year:''))}</div><br><div class="line">${instLabel}................${esc(normDate(c.inst)||'________________')}</div>${decisionBlock}<div class="title">${esc(formatTitle(c.title))}.</div></div></div>`;
  }).join('');
  $('outputs').querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',()=>copyText(getHeading(cases[+b.dataset.copy]),b)));
 }

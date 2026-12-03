@@ -48,15 +48,16 @@ td input[type=date]:disabled{background:#f0f2f5;color:#9aa3b0;cursor:not-allowed
   <h2>3. Judgment headings</h2>
   <div id="outputs" class="outputs"><div class="small">Generated headings will appear here.</div></div>
  </section>
- <section id="logSection" class="panel" style="display:none;">
+<section id="logSection" class="panel" style="display:none;">
   <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
     <div>
       <h2 style="margin:0;">4. Saved Case Log (<span id="logCount">0</span>)</h2>
-      <div class="hint">Stored privately in this browser only.</div>
+      <div class="hint" id="fileSyncStatus">Browser storage active. Link a local CSV file to auto-save permanently on every change.</div>
     </div>
     <div class="actions" style="margin-top:0;">
-      <input type="text" id="logSearch" placeholder="Search case no. or title..." oninput="renderLog()" style="width:auto; min-width:200px;" />
-      <button type="button" class="secondary" onclick="downloadLogCSV()">Download CSV Log</button>
+      <input type="text" id="logSearch" placeholder="Search case no. or title..." oninput="renderLog()" style="width:auto; min-width:190px;" />
+      <button type="button" id="linkCsvBtn" onclick="linkLiveCSV()">Link Live CSV File</button>
+      <button type="button" class="secondary" onclick="downloadLogCSV()">Download CSV</button>
       <button type="button" class="danger" onclick="clearCaseLog()">Clear Log</button>
     </div>
   </div>
@@ -69,7 +70,7 @@ td input[type=date]:disabled{background:#f0f2f5;color:#9aa3b0;cursor:not-allowed
           <th>Institution</th>
           <th>Decision</th>
           <th>Case Title</th>
-          <th>Action</th>
+          <th>Actions</th>
         </tr>
       </thead>
       <tbody id="logBody"></tbody>
@@ -190,6 +191,7 @@ function generate(){
  saveCasesToLog(cases);
 }
  const LOG_KEY = 'cfmis_judgment_case_log_v1';
+let liveFileHandle = null;
 
 function getCaseLog() {
   try {
@@ -199,21 +201,85 @@ function getCaseLog() {
   }
 }
 
-function saveCasesToLog(cases) {
-  if (!cases || !cases.length) return;
+function buildCSVContent(log) {
+  const headers = ['Saved On', 'Case Type', 'Case No', 'Year', 'Institution Date', 'Status', 'Decision Date', 'Case Title'];
+  const csvEscape = val => `"${String(val || '').replace(/"/g, '""')}"`;
+  const rows = log.map(item => [
+    item.savedAt,
+    item.kind || item.type || 'Suit',
+    item.caseNo,
+    item.year,
+    normDate(item.inst) || item.inst,
+    item.disposed ? 'Disposed' : 'Pending',
+    item.disposed ? (normDate(item.decision) || item.decision) : '',
+    item.title
+  ].map(csvEscape).join(','));
+  return '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+}
+
+async function syncToLiveFile(log) {
+  if (!liveFileHandle) return;
+  const statusEl = document.getElementById('fileSyncStatus');
+  try {
+    const writable = await liveFileHandle.createWritable();
+    await writable.write(buildCSVContent(log));
+    await writable.close();
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color:#21613a; font-weight:600;">● Auto-synced to ${esc(liveFileHandle.name)}</span> (${new Date().toLocaleTimeString()})`;
+    }
+  } catch (err) {
+    if (statusEl) {
+      statusEl.innerHTML = `<span style="color:#9a2929;">● Auto-sync paused (${esc(err.message)}). Click "Link Live CSV File" again.</span>`;
+    }
+  }
+}
+
+async function linkLiveCSV() {
+  if (!window.showSaveFilePicker) {
+    alert('Your browser does not support direct live file linking. Please use Chrome or Edge on desktop, or use "Download CSV".');
+    return;
+  }
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    liveFileHandle = await window.showSaveFilePicker({
+      suggestedName: `CFMIS_Case_Log_${today}.csv`,
+      types: [{
+        description: 'CSV Spreadsheet',
+        accept: { 'text/csv': ['.csv'] }
+      }]
+    });
+    const btn = document.getElementById('linkCsvBtn');
+    if (btn) {
+      btn.textContent = `Linked: ${liveFileHandle.name}`;
+      btn.className = 'secondary';
+    }
+    await syncToLiveFile(getCaseLog());
+  } catch (e) {
+    // User cancelled picker
+  }
+}
+
+async function persistLog(list) {
+  const trimmed = list.slice(0, 500);
+  localStorage.setItem(LOG_KEY, JSON.stringify(trimmed));
+  renderLog();
+  await syncToLiveFile(trimmed);
+}
+
+function saveCasesToLog(newCases) {
+  if (!newCases || !newCases.length) return;
   const existing = getCaseLog();
   const now = new Date().toLocaleString();
 
-  cases.forEach(c => {
+  newCases.forEach(c => {
     const key = `${(c.caseNo || '').trim()}|${(c.year || '').trim()}|${(c.title || '').trim()}`.toLowerCase();
-    // Remove older duplicate of the exact same case so the latest version stays on top
     const idx = existing.findIndex(item => item._key === key);
     if (idx !== -1) existing.splice(idx, 1);
 
     existing.unshift({
       _key: key,
       savedAt: now,
-      type: c.type || '',
+      kind: c.kind || 'Suit',
       caseNo: c.caseNo || '',
       year: c.year || '',
       inst: c.inst || '',
@@ -223,9 +289,38 @@ function saveCasesToLog(cases) {
     });
   });
 
-  // Keep most recent 500 cases
-  localStorage.setItem(LOG_KEY, JSON.stringify(existing.slice(0, 500)));
-  renderLog();
+  persistLog(existing);
+}
+
+function removeFromLog(index) {
+  const all = getCaseLog();
+  if (index < 0 || index >= all.length) return;
+  all.splice(index, 1);
+  persistLog(all);
+}
+
+function loadFromLog(index) {
+  const item = getCaseLog()[index];
+  if (!item) return;
+
+  cases.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Math.random()),
+    caseNo: item.caseNo || '',
+    year: item.year || '',
+    inst: item.inst || '',
+    title: item.title || '',
+    status: item.disposed ? 'Disposed' : 'Pending',
+    subCat: '',
+    childCat: '',
+    kind: item.kind || 'Suit',
+    disposed: !!item.disposed,
+    decision: item.decision || ''
+  });
+
+  renderRows();
+  $('status').className = 'status';
+  $('status').textContent = `Loaded "${item.caseNo}${item.year ? ' of ' + item.year : ''}" from Saved Case Log.`;
+  document.querySelector('.records')?.scrollIntoView({ behavior: 'smooth' });
 }
 
 function renderLog() {
@@ -237,42 +332,33 @@ function renderLog() {
   const all = getCaseLog();
   countEl.textContent = all.length;
 
-  if (!all.length) {
+  if (!all.length && !liveFileHandle) {
     section.style.display = 'none';
     return;
   }
   section.style.display = 'block';
 
   const q = (document.getElementById('logSearch')?.value || '').toLowerCase().trim();
-  const filtered = q
-    ? all.filter(item =>
-        `${item.caseNo} ${item.year} ${item.title} ${item.savedAt}`.toLowerCase().includes(q)
-      )
-    : all;
+  const rowsHtml = all
+    .map((item, realIdx) => ({ item, realIdx }))
+    .filter(({ item }) => !q || `${item.caseNo} ${item.year} ${item.title} ${item.savedAt}`.toLowerCase().includes(q))
+    .map(({ item, realIdx }) => `
+      <tr>
+        <td style="white-space:nowrap; color:#555;">${esc(item.savedAt)}</td>
+        <td style="white-space:nowrap;"><strong>${esc(item.caseNo)}${item.year ? ' of ' + esc(item.year) : ''}</strong></td>
+        <td style="white-space:nowrap;">${esc(normDate(item.inst) || '-')}</td>
+        <td style="white-space:nowrap;">${item.disposed ? esc(normDate(item.decision) || '-') : 'Pending'}</td>
+        <td>${esc(item.title)}</td>
+        <td style="white-space:nowrap;">
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="secondary" style="padding:6px 10px;" onclick="loadFromLog(${realIdx})">Load</button>
+            <button type="button" class="danger" style="padding:6px 10px;" onclick="removeFromLog(${realIdx})">Remove</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
 
-  tbody.innerHTML = filtered.map((item, idx) => `
-    <tr style="border-bottom:1px solid #eee;">
-      <td style="padding:7px 8px; white-space:nowrap; color:#555;">${esc(item.savedAt)}</td>
-      <td style="padding:7px 8px; white-space:nowrap;"><strong>${esc(item.caseNo)}${item.year ? ' of ' + esc(item.year) : ''}</strong></td>
-      <td style="padding:7px 8px; white-space:nowrap;">${esc(normDate(item.inst) || '-')}</td>
-      <td style="padding:7px 8px; white-space:nowrap;">${item.disposed ? esc(normDate(item.decision) || '-') : 'Pending'}</td>
-      <td style="padding:7px 8px;">${esc(item.title)}</td>
-      <td style="padding:7px 8px; white-space:nowrap;">
-        <button type="button" onclick="loadFromLog('${esc(item._key)}')">Load</button>
-      </td>
-    </tr>
-  `).join('');
-}
-
-function loadFromLog(key) {
-  const item = getCaseLog().find(x => x._key === key);
-  if (!item) return;
-
-  // Calls your existing addRow() function if available, or populates the table
-  if (typeof addRow === 'function') {
-    addRow(item);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
+  tbody.innerHTML = rowsHtml || '<tr><td colspan="6" class="small">No matching entries in log.</td></tr>';
 }
 
 function downloadLogCSV() {
@@ -281,25 +367,8 @@ function downloadLogCSV() {
     alert('No saved cases in log yet.');
     return;
   }
-
-  const headers = ['Saved On', 'Case Type', 'Case No', 'Year', 'Institution Date', 'Status', 'Decision Date', 'Case Title'];
-  const csvEscape = val => `"${String(val || '').replace(/"/g, '""')}"`;
-
-  const rows = log.map(item => [
-    item.savedAt,
-    item.type,
-    item.caseNo,
-    item.year,
-    normDate(item.inst) || item.inst,
-    item.disposed ? 'Disposed' : 'Pending',
-    item.disposed ? (normDate(item.decision) || item.decision) : '',
-    item.title
-  ].map(csvEscape).join(','));
-
-  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([buildCSVContent(log)], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
-
   const a = document.createElement('a');
   const today = new Date().toISOString().slice(0, 10);
   a.href = url;
@@ -311,9 +380,8 @@ function downloadLogCSV() {
 }
 
 function clearCaseLog() {
-  if (!confirm('Clear all locally saved case logs from this browser?')) return;
-  localStorage.removeItem(LOG_KEY);
-  renderLog();
+  if (!confirm('Clear all locally saved case logs?')) return;
+  persistLog([]);
 }
 async function copyText(t,btn){
  const mark=()=>{if(btn&&btn.textContent!==undefined){let old=btn.textContent;btn.textContent='Copied';setTimeout(()=>btn.textContent=old,1200);}};
